@@ -6,11 +6,11 @@
 
 ## 📋 视频作品总览 | Video Works Overview
 
-| # | 作品名称 | 时长 | 分辨率 | 场景数 | TTS旁白 | 视频链接 | 提示词 |
+| # | 作品名称 | 时长 | 分辨率 | 场景数 | TTS旁白 | MP4下载 | 提示词 |
 |:---:|:---|:---:|:---:|:---:|:---:|:---|:---|
-| 1 | 🪐 神奇的火星世界 | 50s | 1152×768 | 5 | ❌ | [▶ 观看](http://zhangshuxia.ltd:9000/aibbs/videos/magical_mars_world.mp4) | [提示词](prompts/01-magical-mars-world.md) |
-| 2 | 🏯 钗头凤·陆游与唐婉 | 2m00s | 1152×768 | 12 | ❌ | [▶ 观看](http://zhangshuxia.ltd:9000/aibbs/videos/chaitoufeng_lu_you.mp4) | [提示词](prompts/02-chaitoufeng-lu-you.md) |
-| 3 | 🏯 钗头凤·中文旁白版 | 2m00s | 1152×768 | 12 | ✅ edge-tts | [▶ 观看](http://zhangshuxia.ltd:9000/aibbs/videos/chaitoufeng_narrated.mp4) | [旁白脚本](prompts/03-chaitoufeng-narration.md) |
+| 1 | 🪐 神奇的火星世界 | 50s | 1152×768 | 5 | ❌ | [⬇ 下载](videos/magical_mars_world.mp4) | [提示词](prompts/01-magical-mars-world.md) |
+| 2 | 🏯 钵头凤·纯画面版 | 2m00s | 1152×768 | 12 | ❌ | [⬇ 下载](videos/chaitoufeng_pure.mp4) | [提示词](prompts/02-chaitoufeng-lu-you.md) |
+| 3 | 🏯 钵头凤·连续旁白版 | 2m00s | 1152×768 | 12 | ✅ edge-tts 连续合成 | [⬇ 下载](videos/chaitoufeng_continuous.mp4) | [旁白脚本](prompts/03-chaitoufeng-narration.md) |
 
 ---
 
@@ -21,9 +21,9 @@
 | 视频生成 | Agnes API (`agnes-video-v2.0`) | `POST /v1/videos` 异步任务模式 |
 | 中文语音 | edge-tts (`zh-CN-YunxiNeural`) | 微软Edge免费TTS |
 | 视频合并 | ffmpeg (`concat demuxer`) | H.264+AAC 流复制 |
-| 音频混音 | ffmpeg (`amix filter`) | 背景音25% + 旁白130% |
+| 音频混音 | ffmpeg (`amix filter`) | 背景音20% + 连续旁白120% |
 | 存储分发 | MinIO (`aibbs` bucket) | S3兼容对象存储 |
-| 版本管理 | GitHub | 提示词版本控制 |
+| 版本管理 | GitHub | 提示词 + MP4 文件托管 |
 
 ---
 
@@ -87,9 +87,23 @@ edge-tts --voice "zh-CN-YunxiNeural" \
 # 合并多个视频片段
 ffmpeg -f concat -safe 0 -i concat.txt -c copy output.mp4
 
-# 叠加旁白（背景音降低，旁白突出）
-ffmpeg -i video.mp4 -i narration.mp3 \
-  -filter_complex "[0:a]volume=0.25[bg];[1:a]volume=1.3[narr];[bg][narr]amix=inputs=2:duration=first:dropout_transition=2[outa]" \
+# 【推荐】连续TTS合成流程：
+# 1. 将所有旁白文本合并为一段完整文本，单次调用 edge-tts
+# 2. 如需匹配视频时长，用 atempo 调速
+# 3. 一次性混音到完整视频（无断点）
+
+# 单次生成完整旁白（无断点）
+python3.13 -m edge_tts \
+  --voice "zh-CN-YunxiNeural" \
+  --text "完整旁白文本，所有场景用句号分隔" \
+  --write-media full_narration.mp3
+
+# 调速匹配视频时长（137s -> 120s）
+ffmpeg -i full_narration.mp3 -filter:a "atempo=0.876" -c:a aac -b:a 128k narr_scaled.m4a
+
+# 一次性混音到完整视频
+ffmpeg -i full_video.mp4 -i narr_scaled.m4a \
+  -filter_complex "[0:a]volume=0.2[bg];[1:a]volume=1.2[narr];[bg][narr]amix=inputs=2:duration=first:dropout_transition=3[outa]" \
   -map 0:v -map "[outa]" -c:v copy -c:a aac -b:a 128k -shortest output.mp4
 ```
 
@@ -108,8 +122,10 @@ ai-video-prompts/
 │   ├── submit_videos.py               # 批量提交视频任务
 │   ├── poll_and_download.py           # 轮询下载视频
 │   └── merge_with_tts.sh              # 合并视频+TTS旁白
-└── videos/                            # 视频元信息（实际文件在MinIO）
-    └── index.md                       # 视频索引
+└── videos/                            # MP4 视频文件（GitHub托管）
+    ├── magical_mars_world.mp4         # 火星世界视频
+    ├── chaitoufeng_pure.mp4            # 钵头凤·纯画面版
+    └── chaitoufeng_continuous.mp4       # 钵头凤·连续旁白版
 ```
 
 ---
@@ -132,12 +148,20 @@ ai-video-prompts/
 | 15秒 | 361 | 24 | ~15.0s |
 | 18秒 | 441 | 24 | ~18.4s |
 
+### TTS 连续合成最佳实践
+
+- **单次调用** edge-tts 生成完整旁白（所有场景文本合并为一段），避免多段拼接产生的断点
+- 如旁白总时长超过视频时长，用 `atempo` 滤镜调速匹配
+- `atempo` 范围 0.5-2.0，超过此范围需链式调用（如 `atempo=0.5,atempo=0.9`）
+- 混音时 `dropout_transition=3` 设置3秒交叉淡入淡出，过渡更自然
+
 ### 视频拼接策略
 
 - 单个片段建议 10 秒（241 帧），生成质量稳定
 - 2 分钟视频 = 12 个片段 × 10 秒
 - 使用 `concat demuxer` 流复制避免重编码质量损失
 - 不同片段间 codec 参数需一致（同一模型生成的通常一致）
+- MP4 文件可直接放在 GitHub 仓库（<100MB），自动生成下载链接
 
 ---
 
